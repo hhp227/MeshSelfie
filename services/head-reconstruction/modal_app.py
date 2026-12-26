@@ -12,6 +12,8 @@
   컨테이너가 유지된다. 컨테이너가 회수되면 진행 중 job은 유실되고 앱 폴링이
   404를 받아 해당 generation job은 실패 처리된다(허용된 MVP 제약,
   README "MVP 제약" 참고).
+- GNM 자산(약 84MB)은 배포 전에 scripts/download_gnm.py로 받아 이미지에 넣는다.
+  없으면 컨테이너가 첫 job에서 내려받는다. 1.6GB large landmark 모델은 제외한다.
 - 공개 URL은 worker가 요청 Host 헤더에서 자동 유도하므로 미리 설정할 필요 없다.
 """
 
@@ -33,10 +35,11 @@ image = (
         "trimesh>=4.4",
         "mediapipe>=0.10.14",
         "xatlas>=0.0.9",
+        "ai-edge-litert>=2.1",
     )
     .pip_install("torch>=2.4", index_url="https://download.pytorch.org/whl/cpu")
     .env({"HEAD_RECON_DATA_DIR": "/tmp/head-recon-data"})
-    .add_local_dir("models", "/root/worker/models", ignore=["**/__pycache__", "*.tmp"])
+    .add_local_dir("models", "/root/worker/models", ignore=["**/__pycache__", "**/*.tmp", "gnm/glr_large.tflite"])
     .add_local_dir("app", "/root/worker/app", ignore=["**/__pycache__"])
 )
 

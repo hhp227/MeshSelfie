@@ -13,3 +13,4 @@ trimesh>=4.4
 mediapipe>=0.10.14
 torch>=2.4
 xatlas>=0.0.9
+ai-edge-litert>=2.1

@@ -6,6 +6,11 @@
 > FLAME 파이프라인(M0~M4 + silhouette + photometric + hair preset)은 코드로
 > 보존되며, v2.0의 "AI Enhancement" 단계에서 부품으로 재활용을 검토한다.
 
+> **2026-12-27 두상 엔진 기본값을 GNM으로 변경**: 사진 1~3장 worker에 Google GNM Head
+> 엔진을 추가했다. 합성 두상 8명에서 평균 오차가 FLAME 1.30mm → GNM 0.97mm로 줄어
+> 기본값으로 삼았고, `HEAD_RECON_ENGINE=flame`으로 되돌릴 수 있다. 근거와 한계는
+> `services/head-reconstruction/README.md` "두상 엔진" 참고. Modal 재배포는 아직 안 했다.
+
 ## 1. 현재 기준
 
 | 항목 | 내용 |

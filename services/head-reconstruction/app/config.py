@@ -22,6 +22,8 @@ class Config:
     data_dir: Path = Path(os.environ.get("HEAD_RECON_DATA_DIR", "./data")).resolve()
     max_workers: int = int(os.environ.get("HEAD_RECON_MAX_WORKERS", "1"))
     model_name: str = os.environ.get("HEAD_RECON_MODEL_NAME", "hybrid-flame-head-v1")
+    # 두상 엔진: gnm(Google GNM, 기본) | flame(FLAME 2023 Open)
+    engine: str = os.environ.get("HEAD_RECON_ENGINE", "gnm").lower()
     # 헤어 방식: preset(두상 적응 프리셋, 기본) | shell(사진 실루엣 쉘) | none
     hair_mode: str = os.environ.get("HEAD_RECON_HAIR_MODE", "preset").lower()
     # 입력 이미지 다운로드 제한
@@ -75,6 +77,20 @@ class Config:
             str(Path(__file__).resolve().parent.parent / "models" / "flame" / "FLAME_masks.pkl"),
         )
     )
+
+    # Google GNM Head v4 자산 디렉터리 (Apache-2.0). 없으면 자동 다운로드.
+    gnm_dir: Path = Path(
+        os.environ.get(
+            "HEAD_RECON_GNM_DIR",
+            str(Path(__file__).resolve().parent.parent / "models" / "gnm"),
+        )
+    )
+    # GNM landmark 모델: small(33MB) | large(1.6GB)
+    gnm_landmark_model: str = os.environ.get("HEAD_RECON_GNM_LANDMARKS", "small").lower()
+
+
+if Config.engine not in ("gnm", "flame"):
+    raise ValueError(f"HEAD_RECON_ENGINE은 gnm 또는 flame이어야 합니다: {Config.engine}")
 
 
 config = Config()

@@ -10,18 +10,26 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app.config import config  # noqa: E402
+from app.pipeline import build_head_mesh  # noqa: E402
 from app.pipeline.face_mesh import build_face_relief_mesh  # noqa: E402
 from app.pipeline.glb_export import export_glb  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="파이프라인 로컬 실행 (FLAME 우선, 폴백 relief)")
+    parser = argparse.ArgumentParser(description="파이프라인 로컬 실행")
     parser.add_argument("--front", required=True, help="정면 사진 경로 (JPG/PNG)")
     parser.add_argument("--side", help="측면 사진 경로 (선택)")
     parser.add_argument("--angle45", help="45도 사진 경로 (선택)")
     parser.add_argument("--out", default="./out/mesh.glb", help="출력 GLB 경로")
     parser.add_argument(
-        "--relief", action="store_true", help="FLAME 자산이 있어도 Milestone 0 relief 강제"
+        "--relief", action="store_true", help="Milestone 0 relief 메쉬 강제"
+    )
+    parser.add_argument(
+        "--engine",
+        choices=("gnm", "flame"),
+        default=config.engine,
+        help="두상 엔진 (기본: HEAD_RECON_ENGINE 또는 gnm)",
     )
     args = parser.parse_args()
 
@@ -37,31 +45,14 @@ def main() -> None:
                 raise SystemExit(f"입력 파일이 없습니다: {path}")
             views[role] = path
 
-    from app.pipeline.flame_fitting import build_flame_head_mesh, flame_assets_available
-
-    if not args.relief and flame_assets_available():
-        print("FLAME multi-view fitting 파이프라인 (Milestone 2)")
-        mesh = build_flame_head_mesh(views)
-        loss = mesh.metadata.get("flame_landmark_loss")
-        if loss is not None:
-            print(f"landmark loss (정규화 MSE): {loss:.6f}")
-        print(f"사용된 뷰: {mesh.metadata.get('views_used')}")
-        print(f"hair shell: {mesh.metadata.get('hair_shell')}, 측면 프로파일: {mesh.metadata.get('side_profile_used')}")
-        print(
-            f"silhouette 뷰: {mesh.metadata.get('silhouette_views')}, "
-            f"jaw 잔차(px): {mesh.metadata.get('jaw_residual_px_before')} → {mesh.metadata.get('jaw_residual_px_after')}"
-        )
-        print(f"shape norm: {mesh.metadata.get('shape_norm'):.2f}")
-        pb = mesh.metadata.get("photo_residual_before")
-        pa = mesh.metadata.get("photo_residual_after")
-        if pb is not None:
-            print(
-                f"photometric 뷰: {mesh.metadata.get('photometric_views')}, "
-                f"잔차: {pb:.4f} → {pa:.4f}"
-            )
+    if args.relief:
+        mesh, engine = build_face_relief_mesh(front), "relief"
     else:
-        print("relief 파이프라인 (Milestone 0)")
-        mesh = build_face_relief_mesh(front)
+        mesh, engine = build_head_mesh(views, engine=args.engine)
+
+    print(f"엔진: {engine}")
+    for key, value in mesh.metadata.items():
+        print(f"  {key}: {value}")
 
     output = Path(args.out)
     export_glb(mesh, output)

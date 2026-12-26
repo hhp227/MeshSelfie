@@ -1,8 +1,8 @@
 # Head Reconstruction Worker
 
 > **PRD v2.0 피벗 진행 중**: Photogrammetry(COLMAP) 중심 복원으로 전환한다
-> (`docs/MeshSelfie_PRD_v2.0_Photogrammetry_Hybrid.md`). 아래 FLAME 파이프라인은
-> 보존되며, 새 Scan Worker는 `modal_scan_app.py`/`app/scan_main.py` 참고.
+> (`docs/MeshSelfie_PRD_v2.0_Photogrammetry_Hybrid.md`). 사진 1~3장 파이프라인
+> (GNM 기본, FLAME 옵션)은 보존되며, 새 Scan Worker는 `modal_scan_app.py`/`app/scan_main.py` 참고.
 
 ## Scan Worker (v2.0, Photogrammetry)
 
@@ -31,14 +31,46 @@ MeshSelfie의 `self_hosted` Provider가 호출하는 Python worker. 설계 문�
 `docs/hybrid-head-reconstruction.md`, API 계약을 소비하는 어댑터는
 `lib/ai/providers/head-reconstruction.ts`다.
 
-## Milestone 로드맵
+## 두상 엔진
+
+`HEAD_RECON_ENGINE`으로 고른다. 자산이나 의존성이 없어 GNM을 쓸 수 없으면 FLAME으로,
+FLAME 자산도 없으면 relief 메쉬로 폴백한다(로그의 `engine=`으로 확인).
+
+| 값 | 모델 | 라이선스 | 정점(내부 구조 제외) |
+| --- | --- | --- | --- |
+| `gnm` (기본) | Google GNM Head v4 + GLR landmark 729점 | Apache-2.0 | 13,602 |
+| `flame` | FLAME 2023 Open + MediaPipe landmark 105점 | CC-BY-4.0 | 5,023 |
+
+GNM 엔진 (`gnm_model.py`, `gnm_landmarks.py`, `gnm_fitting.py`):
+
+- 공식 `google-gnm` 패키지는 TensorFlow·JAX를 요구해 쓰지 않는다. 선형 기저 모델을
+  torch로 직접 계산하고, landmark는 `ai-edge-litert`로 추론한다.
+- 90° 측면 사진도 landmark가 검출돼 fitting에 들어간다.
+- 카메라의 원근 강도를 사진마다 추정한다. 공식 fitter처럼 초점거리를 고정하면
+  망원 사진에서 코가 작아지고 귀가 커지는 왜곡이 생긴다(실측).
+- 텍스처는 정면 사진을 우선하고 다른 사진은 빈 곳만 채운다. 목·두피처럼 안 보이는
+  곳은 관측된 색을 표면을 따라 퍼뜨려 채운다.
+
+기본값 선정 근거(2026-12-27): 정답을 아는 합성 두상 8명, 사진 3장(정면·45°·측면),
+촬영거리 0.5m/2m. 얼굴 표면 평균 오차이며 정답을 FLAME으로 만들어 FLAME에 유리한 조건이다.
+
+| 방식 | 평균 | p95 | 코 |
+| --- | --- | --- | --- |
+| FLAME (현행) | 1.30mm | 3.74mm | 1.59mm |
+| **GNM** | **0.97mm** | **2.81mm** | **1.52mm** |
+| 참고: 개인화 없는 평균 얼굴 | 1.15mm | 3.21mm | 1.39mm |
+
+GNM은 정면 1장만 쓰면 1.13mm로 평균 얼굴과 비슷하다. 개인화 정확도는 45° 사진이
+있을 때 나온다. 코 오차는 두 엔진 모두 평균 얼굴보다 크다.
+
+## Milestone 로드맵 (FLAME 엔진)
 
 | 단계 | 내용 | GPU | 상태 |
 | --- | --- | --- | --- |
 | 0 | 정면 사진 → MediaPipe landmark → relief 메쉬. FLAME 자산이 없을 때의 폴백 | 불필요 (CPU) | 구현됨 (폴백) |
 | 1 | 정면 landmark 기반 FLAME 2023 fitting | 불필요 (CPU) | 구현됨 (M2에 흡수) |
 | 2 | multi-view shared-identity fitting + UV 아틀라스 multi-view 텍스처 베이크 | 불필요 (CPU) | 구현됨 |
-| **3** | segmentation 기반 low-detail hair shell 결합 | 불필요 (CPU 총 ~45초) | **구현됨 (현재 기본)** |
+| **3** | segmentation 기반 low-detail hair shell 결합 | 불필요 (CPU 총 ~45초) | **구현됨 (FLAME 엔진)** |
 
 ### Milestone 3 hair shell 개요
 
@@ -63,8 +95,8 @@ MeshSelfie의 `self_hosted` Provider가 호출하는 Python worker. 설계 문�
 - **한계**: 쉘 형상은 여전히 low-detail 근사이며, 머리카락이 없는 사용자는 shell
   없이 head만 출력된다.
 
-`models/flame/`에 FLAME 자산이 있으면 Milestone 2 파이프라인이 기본으로 동작하고,
-없으면 Milestone 0 relief 메쉬로 폴백한다.
+FLAME 엔진은 `models/flame/`에 자산이 있을 때 동작하고, 없으면 Milestone 0 relief
+메쉬로 폴백한다.
 
 ### Milestone 2 파이프라인 개요
 
@@ -112,6 +144,7 @@ cd services/head-reconstruction
 
 # 1) API 서버 없이 파이프라인만 검증
 python scripts/run_local.py --front ../../image/front.jpg --out ./out/mesh.glb
+#    엔진 비교: --engine flame
 
 # 2) API 서버 실행
 export HEAD_RECON_API_KEY=dev-local-key
@@ -136,6 +169,9 @@ dev 서버 재시작 후 업로드→생성을 실행하면 worker가 호출된�
 | 변수 | 기본값 | 설명 |
 | --- | --- | --- |
 | `HEAD_RECON_API_KEY` | (없음, 필수) | 앱의 `HEAD_RECONSTRUCTION_API_KEY`와 동일해야 함 |
+| `HEAD_RECON_ENGINE` | `gnm` | 두상 엔진. `gnm` 또는 `flame` |
+| `HEAD_RECON_GNM_DIR` | `models/gnm` | GNM 자산 경로. 없으면 자동 다운로드(약 84MB) |
+| `HEAD_RECON_GNM_LANDMARKS` | `small` | landmark 모델. `large`는 1.6GB이고 CPU에서 사진당 수십 초 걸린다 |
 | `HEAD_RECON_PORT` | `8100` | 리스닝 포트 |
 | `HEAD_RECON_PUBLIC_BASE_URL` | `http://127.0.0.1:8100` | 완료 GLB URL 기준 주소. 배포 시 공개 HTTPS 주소로 설정 |
 | `HEAD_RECON_DATA_DIR` | `./data` | job별 작업 파일 저장 경로 |
@@ -157,6 +193,12 @@ dev 서버 재시작 후 업로드→생성을 실행하면 worker가 호출된�
 - `/files/*`는 무인증이므로 결과 GLB URL을 알면 누구나 다운로드 가능. MVP 이후
   서명 URL 또는 만료 정책을 추가한다.
 - 원본/중간 파일은 `data/{job_id}/`에 남는다. retention 삭제 작업은 미구현.
+
+## GNM 자산
+
+첫 실행 때 Hugging Face에서 자동으로 받는다(리비전·SHA-256 고정). 미리 받으려면
+`python scripts/download_gnm.py`. 모델은 Apache-2.0이며 출처는
+<https://github.com/google/GNM>이다.
 
 ## FLAME 자산 (새 환경 세팅 시)
 
@@ -197,6 +239,9 @@ Docker 이미지를 유지한다.
 # 최초 1회: 토큰 등록 + API 키 secret 생성
 modal token set --token-id ak-... --token-secret as-...
 modal secret create meshselfie-head-recon HEAD_RECON_API_KEY=<강한 랜덤 키>
+
+# GNM 자산을 이미지에 포함 (최초 1회)
+python scripts/download_gnm.py
 
 # 배포/재배포 (코드·이미지 변경 시)
 cd services/head-reconstruction

@@ -70,10 +70,10 @@ def segment_masks(image: Image.Image, categories: tuple[int, ...]) -> dict[int, 
 def detect_hair_mask(image: Image.Image) -> np.ndarray:
     """(H, W) bool 머리카락 마스크. 머리카락이 없으면 전부 False일 수 있다."""
     mask = segment_masks(image, (CATEGORY_HAIR,))[CATEGORY_HAIR]
-    return _clean_mask(mask)
+    return clean_mask(mask)
 
 
-def _clean_mask(mask: np.ndarray) -> np.ndarray:
+def clean_mask(mask: np.ndarray) -> np.ndarray:
     """구멍 메움 + 작은 노이즈 조각 제거."""
     if not mask.any():
         return mask

@@ -10,6 +10,7 @@
 """
 
 from dataclasses import dataclass
+from typing import Callable
 
 import numpy as np
 from PIL import Image
@@ -19,6 +20,11 @@ from app.jobs import PipelineError
 TEX_SIZE = 1024
 ZBUFFER_EPS = 0.006  # 모델 단위(m). 자기 가림 판정 여유
 HOLE_FILL_ITERS = 64
+OVERRIDE_WEIGHT = 0.3  # 관측 가중치가 이보다 작으면 override 색으로 덮는다
+FILL_ONLY_SATURATION = 0.35  # 누적 가중치가 이 이상이면 fill_only 뷰는 섞지 않는다
+
+# (삼각형별 관측 색 (F,3), 관측 가중치 (F,)) → 삼각형별 채움 색 (F,3)
+FaceColorFill = Callable[[np.ndarray, np.ndarray], np.ndarray]
 
 
 @dataclass
@@ -54,19 +60,32 @@ def bake_multiview_texture(
     views: list[dict],
     tex_size: int = TEX_SIZE,
     override_face_mask: np.ndarray | None = None,
-    override_color: np.ndarray | None = None,
+    override_color: np.ndarray | FaceColorFill | None = None,
+    override_weight: np.ndarray | None = None,
+    skin_only_faces: np.ndarray | None = None,
 ) -> Image.Image:
     """뷰 리스트를 블렌딩한 (tex_size, tex_size) RGB 텍스처를 만든다.
 
     views 원소: {role, image(H,W,3 float32), width, height,
-                 posed_verts(V,3), projected_px(V,2), valid_mask(H,W bool)?}
+                 posed_verts(V,3), projected_px(V,2), valid_mask(H,W bool)?,
+                 confidence(H,W float 0~1)?, fill_only?, color_gain(3,)?,
+                 skin_confidence(H,W float 0~1)?}
 
     valid_mask가 있으면 그 밖(옷·배경 등)에 투영되는 텍셀은 해당 뷰에서
     가중치 0이 된다 — 목에 옷/액세서리 텍스처가 입혀지는 것을 막는다.
 
+    confidence는 valid_mask의 부드러운 버전으로, 마스크 경계가 텍스처에 계단으로
+    남지 않게 한다. fill_only=True인 뷰는 앞선 뷰들이 잘 본 영역에는 섞이지 않고
+    비어 있는 곳만 채운다 (눈·입이 두 사진에서 이중으로 찍히는 것을 막는다).
+    skin_confidence는 skin_only_faces 삼각형에서 confidence 대신 쓰는 피부 전용
+    마스크로, 목에 늘어진 머리카락 색이 찍히는 것을 막는다.
+    color_gain은 사진 간 노출·색온도 차이를 맞추는 채널별 배율이다.
+
     override_face_mask(F,)가 주어지면 해당 삼각형의 관측이 약한 텍셀을
     override_color(3,)로 덮는다 — 사진에서 거의 보이지 않는 두피를 피부색
-    전파 대신 머리카락 평균색으로 칠하는 용도.
+    전파 대신 머리카락 평균색으로 칠하는 용도. override_color가 함수면
+    삼각형별 관측 색·가중치를 받아 삼각형별 채움 색을 돌려주며, override_weight(F,)
+    미만으로 관측된 텍셀에 관측 가중치만큼 부드럽게 섞는다.
     """
     # 1) UV 공간 래스터라이즈: 텍셀 → (삼각형, barycentric)
     uv_px = np.stack(
@@ -124,7 +143,18 @@ def bake_multiview_texture(
         valid_mask = view.get("valid_mask")
         if valid_mask is not None:
             weight = weight * valid_mask[iy, ix].astype(np.float64)
+        confidence = view.get("confidence")
+        if confidence is not None:
+            sampled = _sample_bilinear(confidence[:, :, None], texel_px)[:, 0]
+            if skin_only_faces is not None and view.get("skin_confidence") is not None:
+                skin = _sample_bilinear(view["skin_confidence"][:, :, None], texel_px)[:, 0]
+                sampled = np.where(skin_only_faces[texel_tri], skin, sampled)
+            weight = weight * sampled
+        if view.get("fill_only"):
+            weight = weight * np.clip(1.0 - accum_weight / FILL_ONLY_SATURATION, 0.0, 1.0)
         color = _sample_bilinear(view["image"], texel_px)
+        if view.get("color_gain") is not None:
+            color = color * view["color_gain"]
 
         accum_color += color * weight[:, None]
         accum_weight += weight
@@ -142,8 +172,31 @@ def bake_multiview_texture(
 
     # 2.5) 관측이 약한 override 영역(두피 등)을 지정 색으로 덮음
     if override_face_mask is not None and override_color is not None:
-        weak = override_face_mask[texel_tri] & (accum_weight < 0.3)
-        texture[texel_rows[weak], texel_cols[weak]] = override_color
+        if callable(override_color):
+            threshold = (
+                override_weight[texel_tri]
+                if override_weight is not None
+                else np.full(texel_tri.shape[0], OVERRIDE_WEIGHT)
+            )
+            weak = override_face_mask[texel_tri] & (accum_weight < threshold)
+            count = len(atlas.faces)
+            texels = np.maximum(np.bincount(texel_tri, minlength=count), 1)
+            total = np.bincount(texel_tri, accum_weight, minlength=count)
+            color_sum = np.stack(
+                [np.bincount(texel_tri, accum_color[:, c], minlength=count) for c in range(3)],
+                axis=1,
+            )
+            face_colors = override_color(
+                color_sum / np.maximum(total, 1e-9)[:, None], total / texels
+            )
+            observed = (accum_weight[weak] / threshold[weak])[:, None]
+            texture[texel_rows[weak], texel_cols[weak]] = (
+                texture[texel_rows[weak], texel_cols[weak]] * observed
+                + face_colors[texel_tri[weak]] * (1.0 - observed)
+            )
+        else:
+            weak = override_face_mask[texel_tri] & (accum_weight < OVERRIDE_WEIGHT)
+            texture[texel_rows[weak], texel_cols[weak]] = override_color
         filled[texel_rows[weak], texel_cols[weak]] = True
 
     # 3) 미관측 텍셀(후두부 등) + 차트 바깥 gutter를 이웃 전파로 채움
@@ -254,26 +307,28 @@ def _fill_holes(texture: np.ndarray, filled: np.ndarray) -> np.ndarray:
     """채워진 텍셀의 색을 8-이웃 평균으로 반복 전파해 빈 텍셀을 메운다."""
     result = texture.copy()
     mask = filled.copy()
+    height, width = mask.shape
+    offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if (dy, dx) != (0, 0)]
 
     for _ in range(HOLE_FILL_ITERS):
-        if mask.all():
+        # 채워진 영역과 맞닿은 빈 텍셀만 계산한다 (큰 텍스처에서 전체 배열 연산을 피함)
+        touched = np.zeros_like(mask)
+        for offset in offsets:
+            touched |= np.roll(mask, offset, axis=(0, 1))
+        rows, cols = np.nonzero(touched & ~mask)
+        if rows.size == 0:
             break
 
-        neighbor_sum = np.zeros_like(result)
-        neighbor_count = np.zeros(mask.shape, dtype=np.float64)
+        neighbor_sum = np.zeros((rows.size, result.shape[2]), dtype=np.float64)
+        neighbor_count = np.zeros(rows.size, dtype=np.float64)
+        for dy, dx in offsets:
+            source = ((rows - dy) % height, (cols - dx) % width)
+            valid = mask[source].astype(np.float64)
+            neighbor_sum += result[source] * valid[:, None]
+            neighbor_count += valid
 
-        for dy in (-1, 0, 1):
-            for dx in (-1, 0, 1):
-                if dy == 0 and dx == 0:
-                    continue
-                shifted_color = np.roll(result, (dy, dx), axis=(0, 1))
-                shifted_mask = np.roll(mask, (dy, dx), axis=(0, 1))
-                neighbor_sum += shifted_color * shifted_mask[:, :, None]
-                neighbor_count += shifted_mask
-
-        growable = (~mask) & (neighbor_count > 0)
-        result[growable] = neighbor_sum[growable] / neighbor_count[growable, None]
-        mask = mask | growable
+        result[rows, cols] = neighbor_sum / neighbor_count[:, None]
+        mask[rows, cols] = True
 
     if not mask.all() and mask.any():
         result[~mask] = result[mask].mean(axis=0)

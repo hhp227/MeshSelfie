@@ -231,4 +231,4 @@ def download_thumbnail(job_id: str) -> FileResponse:
 
 @app.get("/healthz")
 def healthz() -> dict:
-    return {"ok": True, "model": config.model_name}
+    return {"ok": True, "model": config.model_name, "engine": config.engine}
