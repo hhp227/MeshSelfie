@@ -33,7 +33,12 @@ from app.pipeline.segmentation import (
     clean_mask,
     segment_masks,
 )
-from app.pipeline.texture_bake import UVAtlas, bake_multiview_texture, generate_uv_atlas
+from app.pipeline.texture_bake import (
+    ZBUFFER_EPS,
+    UVAtlas,
+    bake_multiview_texture,
+    generate_uv_atlas,
+)
 
 RIGID_ITERS = 250
 FULL_ITERS = 900
@@ -55,6 +60,14 @@ TEXTURE_SIZE = 2048
 DIFFUSION_BASE_PULL = 2e-3  # 클수록 관측 색이 짧은 거리만 퍼진다
 MIN_NECK_RATIO = 0.005  # 목 피부가 이보다 적게 보이면 얼굴 피부색을 대신 쓴다
 MASK_FEATHER_RATIO = 0.012  # 이미지 긴 변 대비 마스크 경계 페더 폭
+
+# 사진에 안 보이는 입안의 색 (얼굴 피부 평균 밝기에 곱하는 RGB). 순서대로 우선한다.
+MOUTH_COLORS = {
+    "teeth": np.array([1.15, 1.08, 0.98]),
+    "gums": np.array([0.85, 0.45, 0.45]),
+    "tongue": np.array([0.80, 0.45, 0.45]),
+    "mouth_sock": np.array([0.35, 0.16, 0.15]),
+}
 
 YAW_CANDIDATES = (0.0, np.pi / 4, -np.pi / 4, np.pi / 2, -np.pi / 2)
 
@@ -267,8 +280,8 @@ def fit_views(
 def _surface_landmarks() -> tuple[np.ndarray, np.ndarray]:
     """(모델 정점 id, landmark 배열 id). 혀·치아·안구 점은 제외한다."""
     model = load_gnm_model()
-    vertex_ids = model.compact_index[load_landmark_vertex_indices()]
-    usable = (vertex_ids >= 0) & model.groups["skin_exterior"][vertex_ids]
+    vertex_ids = np.asarray(load_landmark_vertex_indices(), dtype=np.int64)
+    usable = model.groups["skin_exterior"][vertex_ids]
     return vertex_ids[usable], np.nonzero(usable)[0]
 
 
@@ -443,15 +456,25 @@ def _build_head(
     regions = _hair_anchor_masks()
     neck_faces = np.isin(model.faces, regions["below_jaw"]).all(axis=1)
     scalp_faces = np.isin(model.faces, regions["scalp"]).all(axis=1) & ~neck_faces
+    # 0 피부, 1 두피, 2~ 입안 부위. 서로 다른 부위 사이로는 색을 퍼뜨리지 않는다
+    parts = scalp_faces.astype(np.int64)
+    mouth_parts: dict[str, np.ndarray] = {}
+    for label, name in enumerate(MOUTH_COLORS, start=2):
+        mouth_parts[name] = model.groups[name][model.faces].any(axis=1) & (parts < 2)
+        parts[mouth_parts[name]] = label
+    mouth_faces = parts >= 2
     front = masks[0]
     fill = None
+    skin_brightness = float(skin_reference.mean()) if skin_reference is not None else 150.0
     if front is not None and front.neck_color is not None:
         base = np.tile(front.neck_color, (len(model.faces), 1))
         if hair_color is not None:
             base[scalp_faces] = hair_color
+        for name, faces in mouth_parts.items():
+            base[faces] = skin_brightness * MOUTH_COLORS[name]
 
         def fill(colors: np.ndarray, weights: np.ndarray) -> np.ndarray:
-            return _diffuse_face_colors(model.faces, scalp_faces, colors, weights, base)
+            return _diffuse_face_colors(model.faces, parts, colors, weights, base)
 
     texture = bake_multiview_texture(
         atlas,
@@ -461,8 +484,9 @@ def _build_head(
         override_face_mask=~model.groups["eyes"][model.faces].any(axis=1),
         override_color=fill,
         # 목·두피는 옷깃·머리카락 경계가 섞이기 쉬워 확실히 본 텍셀만 그대로 쓴다
-        override_weight=np.where(neck_faces | scalp_faces, 0.3, 0.05),
+        override_weight=np.where(neck_faces | scalp_faces | mouth_faces, 0.3, 0.05),
         skin_only_faces=neck_faces,
+        depth_eps=np.where(mouth_faces, 0.001, ZBUFFER_EPS),
     )
 
     vertices = neutral[atlas.vmapping]
@@ -479,18 +503,18 @@ def _build_head(
 
 def _diffuse_face_colors(
     faces: np.ndarray,
-    scalp: np.ndarray,
+    parts: np.ndarray,
     colors: np.ndarray,
     weights: np.ndarray,
     base: np.ndarray,
 ) -> np.ndarray:
     """관측된 색을 메쉬 표면을 따라 퍼뜨려 안 보이는 곳의 색을 정한다.
 
-    관측에서 멀어질수록 base(목 피부색·머리색)로 수렴한다. 두피와 피부 사이로는
-    퍼뜨리지 않는다.
+    관측에서 멀어질수록 base(목 피부색·머리색 등)로 수렴한다. parts 값이 다른
+    삼각형 사이로는 퍼뜨리지 않는다.
     """
     adjacency = trimesh.graph.face_adjacency(faces)
-    adjacency = adjacency[scalp[adjacency[:, 0]] == scalp[adjacency[:, 1]]]
+    adjacency = adjacency[parts[adjacency[:, 0]] == parts[adjacency[:, 1]]]
     count = len(faces)
     rows = np.concatenate([adjacency[:, 0], adjacency[:, 1]])
     cols = np.concatenate([adjacency[:, 1], adjacency[:, 0]])

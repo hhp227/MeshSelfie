@@ -63,6 +63,7 @@ def bake_multiview_texture(
     override_color: np.ndarray | FaceColorFill | None = None,
     override_weight: np.ndarray | None = None,
     skin_only_faces: np.ndarray | None = None,
+    depth_eps: np.ndarray | None = None,
 ) -> Image.Image:
     """뷰 리스트를 블렌딩한 (tex_size, tex_size) RGB 텍스처를 만든다.
 
@@ -80,6 +81,9 @@ def bake_multiview_texture(
     skin_confidence는 skin_only_faces 삼각형에서 confidence 대신 쓰는 피부 전용
     마스크로, 목에 늘어진 머리카락 색이 찍히는 것을 막는다.
     color_gain은 사진 간 노출·색온도 차이를 맞추는 채널별 배율이다.
+
+    depth_eps(F,)는 삼각형별 자기 가림 여유다. 입술 바로 뒤의 치아처럼 가까이 겹친
+    표면에 앞 표면의 색이 찍히지 않게 줄여 쓴다.
 
     override_face_mask(F,)가 주어지면 해당 삼각형의 관측이 약한 텍셀을
     override_color(3,)로 덮는다 — 사진에서 거의 보이지 않는 두피를 피부색
@@ -129,7 +133,9 @@ def bake_multiview_texture(
         )
         ix = np.clip(np.round(texel_px[:, 0]).astype(np.int64), 0, view["width"] - 1)
         iy = np.clip(np.round(texel_px[:, 1]).astype(np.int64), 0, view["height"] - 1)
-        visible = texel_z >= zbuffer[iy, ix] - ZBUFFER_EPS
+        visible = texel_z >= zbuffer[iy, ix] - (
+            ZBUFFER_EPS if depth_eps is None else depth_eps[texel_tri]
+        )
 
         inside = (
             (texel_px[:, 0] >= 0)

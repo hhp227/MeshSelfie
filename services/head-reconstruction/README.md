@@ -36,9 +36,9 @@ MeshSelfie의 `self_hosted` Provider가 호출하는 Python worker. 설계 문�
 `HEAD_RECON_ENGINE`으로 고른다. 자산이나 의존성이 없어 GNM을 쓸 수 없으면 FLAME으로,
 FLAME 자산도 없으면 relief 메쉬로 폴백한다(로그의 `engine=`으로 확인).
 
-| 값 | 모델 | 라이선스 | 정점(내부 구조 제외) |
+| 값 | 모델 | 라이선스 | 정점 |
 | --- | --- | --- | --- |
-| `gnm` (기본) | Google GNM Head v4 + GLR landmark 729점 | Apache-2.0 | 13,602 |
+| `gnm` (기본) | Google GNM Head v4 + GLR landmark 729점 | Apache-2.0 | 17,821 |
 | `flame` | FLAME 2023 Open + MediaPipe landmark 105점 | CC-BY-4.0 | 5,023 |
 
 GNM 엔진 (`gnm_model.py`, `gnm_landmarks.py`, `gnm_fitting.py`):
@@ -49,7 +49,7 @@ GNM 엔진 (`gnm_model.py`, `gnm_landmarks.py`, `gnm_fitting.py`):
 - 카메라의 원근 강도를 사진마다 추정한다. 공식 fitter처럼 초점거리를 고정하면
   망원 사진에서 코가 작아지고 귀가 커지는 왜곡이 생긴다(실측).
 - 텍스처는 정면 사진을 우선하고 다른 사진은 빈 곳만 채운다. 목·두피처럼 안 보이는
-  곳은 관측된 색을 표면을 따라 퍼뜨려 채운다.
+  곳은 관측된 색을 표면을 따라 퍼뜨려 채운다. 웃는 사진을 위해 치아·입안도 포함한다.
 
 기본값 선정 근거(2026-12-27): 정답을 아는 합성 두상 8명, 사진 3장(정면·45°·측면),
 촬영거리 0.5m/2m. 얼굴 표면 평균 오차이며 정답을 FLAME으로 만들어 FLAME에 유리한 조건이다.
