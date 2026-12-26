@@ -9,7 +9,7 @@
 > **2026-12-27 두상 엔진 기본값을 GNM으로 변경**: 사진 1~3장 worker에 Google GNM Head
 > 엔진을 추가했다. 합성 두상 8명에서 평균 오차가 FLAME 1.30mm → GNM 0.97mm로 줄어
 > 기본값으로 삼았고, `HEAD_RECON_ENGINE=flame`으로 되돌릴 수 있다. 근거와 한계는
-> `services/head-reconstruction/README.md` "두상 엔진" 참고. Modal 재배포는 아직 안 했다.
+> `services/head-reconstruction/README.md` "두상 엔진" 참고. 같은 날 Modal에 배포했고 실제 job으로 GNM 생성을 확인했다.
 
 ## 1. 현재 기준
 
